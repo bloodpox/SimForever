@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SimForever — WoW Forever Sim Calculator</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css?v=0.4.0" />
+  <script>
+    const whTooltips = { colorLinks: true, iconizeLinks: false, renameLinks: false };
+  </script>
+  <script async src="https://wow.zamimg.com/js/tooltips.js"></script>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-crest" aria-hidden="true">
+          <svg viewBox="0 0 48 48" width="44" height="44" fill="none">
+            <defs>
+              <linearGradient id="sfGold" x1="0" y1="0" x2="48" y2="48" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#f6dc8e" />
+                <stop offset="50%" stop-color="#d4a84b" />
+                <stop offset="100%" stop-color="#9a7022" />
+              </linearGradient>
+              <linearGradient id="sfObs" x1="24" y1="2" x2="24" y2="46" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#1e2738" />
+                <stop offset="100%" stop-color="#0b0f17" />
+              </linearGradient>
+            </defs>
+            <path d="M24 3L41 10.5V23.5C41 33.4 33.7 41.2 24 45C14.3 41.2 7 33.4 7 23.5V10.5L24 3Z" fill="url(#sfObs)" stroke="url(#sfGold)" stroke-width="2.2" />
+            <path d="M24 7.5L36.5 13V23C36.5 30.6 31.1 36.7 24 39.8C16.9 36.7 11.5 30.6 11.5 23V13L24 7.5Z" stroke="rgba(243,210,122,0.32)" stroke-width="1" />
+            <path d="M24 12L28.2 20.4L36 24L28.2 27.6L24 36L19.8 27.6L12 24L19.8 20.4L24 12Z" fill="url(#sfGold)" />
+            <circle cx="24" cy="24" r="3" fill="#0b0f17" />
+          </svg>
+        </div>
+        <div>
+          <h1>SimForever <span class="badge">WoW Forever</span></h1>
+          <p class="subtitle">Stat weights &amp; gear upgrade simulator for WoW: Forever</p>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <span id="engineStatus" class="status-pill">Connecting…</span>
+        <button id="toggleInspectorBtn" class="btn btn-ghost btn-sm" type="button">Inspect SF1</button>
+      </div>
+    </header>
+
+    <main>
+      <section class="card import-card">
+        <div class="card-head">
+          <div class="step-heading">
+            <span class="step-num">1</span>
+            <h2>Character Export &amp; Setup</h2>
+          </div>
+          <div class="quick-actions">
+            <button id="loadJsonSampleBtn" class="btn btn-ghost btn-sm" type="button">Load Sample (JSON)</button>
+            <button id="loadSimcSampleBtn" class="btn btn-ghost btn-sm" type="button">Load Sample (/simc)</button>
+            <button id="clearBtn" class="btn btn-ghost btn-sm" type="button">Clear</button>
+            <button id="collapseImportBtn" class="btn btn-ghost btn-sm hidden" type="button">Collapse</button>
+          </div>
+        </div>
+
+        <div id="importBodyWrap">
+          <textarea
+            id="profileInput"
+            class="profile-box"
+            spellcheck="false"
+            placeholder="Paste your /sim JSON export from the SimForever addon, or /simc text from the SimulationCraft Forever addon…"
+          ></textarea>
+
+          <div id="detectStrip" class="detect-strip hidden">
+            <div class="detect-items">
+              <span class="chip chip-char"><span id="detClassDot" class="class-dot"></span><strong id="detName">—</strong> · <span id="detClass">—</span></span>
+              <span class="chip"><strong>Race:</strong> <span id="detRace">—</span></span>
+              <span class="chip"><strong>Gear:</strong> <span id="detEq">0</span>/17</span>
+              <button id="toggleTalentsBtn" class="chip chip-btn" type="button" title="View allocated talents">
+                <strong>Talents:</strong> <span id="detTalents">—</span>
+                <span id="detTalentCount" class="talent-count-badge hidden">0</span>
+              </button>
+            </div>
+            <label class="inline-field">
+              <span>Spec</span>
+              <select id="specSelect"></select>
+            </label>
+          </div>
+
+          <div id="talentsDrawer" class="talents-drawer hidden">
+            <div class="talents-drawer-head">
+              <span id="talentsDrawerTitle" class="muted">Allocated Talents</span>
+              <button id="closeTalentsBtn" class="btn btn-ghost btn-xs" type="button">Hide</button>
+            </div>
+            <div id="talentsDrawerGrid" class="talents-grid"></div>
+          </div>
+
+          <div id="parseError" class="alert alert-error hidden"></div>
+
+          <div class="setup-section">
+            <div class="section-subhead">
+              <span class="step-num step-num-sm">2</span>
+              <span class="gear-sources-label">Encounter Profile</span>
+              <span id="encounterDesc" class="muted encounter-desc">Standard Patchwerk-style Level 63 single-target raid boss (3731 armor, 180s).</span>
+            </div>
+            <div id="encounterCards" class="encounter-cards" role="radiogroup" aria-label="Encounter Profile">
+              <button type="button" class="enc-card active" data-enc="baseline">
+                <div class="enc-card-top">
+                  <strong>Baseline</strong>
+                  <span class="enc-dur">180s</span>
+                </div>
+                <span class="enc-style">Single-Target</span>
+              </button>
+              <button type="button" class="enc-card" data-enc="wild_king">
+                <div class="enc-card-top">
+                  <strong>The Wild King</strong>
+                  <span class="enc-dur">180s</span>
+                </div>
+                <span class="enc-style">ST + Periodic Add</span>
+              </button>
+              <button type="button" class="enc-card" data-enc="council">
+                <div class="enc-card-top">
+                  <strong>Council of Thorns</strong>
+                  <span class="enc-dur">150s</span>
+                </div>
+                <span class="enc-style">4-Target Cleave</span>
+              </button>
+              <button type="button" class="enc-card" data-enc="elder_minderel">
+                <div class="enc-card-top">
+                  <strong>Elder Minderel</strong>
+                  <span class="enc-dur">180s</span>
+                </div>
+                <span class="enc-style">Add-Heavy Waves</span>
+              </button>
+            </div>
+            <input id="encounterSelect" type="hidden" value="baseline" />
+          </div>
+
+          <div class="gear-sources-row">
+            <span class="gear-sources-label">Gear Sources:</span>
+            <label class="check-pill" title="Onyxia's Lair, The Barrow Deeps, Hyjal Summit"><input type="checkbox" name="gearSource" value="raids" checked /> Raids</label>
+            <label class="check-pill"><input type="checkbox" name="gearSource" value="dungeons" checked /> Dungeons</label>
+            <label class="check-pill"><input type="checkbox" name="gearSource" value="quests" checked /> Quests</label>
+            <label class="check-pill"><input type="checkbox" name="gearSource" value="rep" checked /> Reputation</label>
+            <label class="check-pill"><input type="checkbox" name="gearSource" value="pvp" checked /> PvP</label>
+            <label class="check-pill"><input type="checkbox" name="gearSource" value="crafted" checked /> Crafted</label>
+            <label class="check-pill"><input type="checkbox" name="gearSource" value="vendor" checked /> Vendor</label>
+            <span class="muted sources-note">Raids: Onyxia · Barrow Deeps · Hyjal</span>
+          </div>
+
+          <div class="controls-row">
+            <div class="sim-settings">
+              <label class="inline-field">
+                <span>Accuracy</span>
+                <select id="iterationsSelect">
+                  <option value="500">Fast (500 iters)</option>
+                  <option value="1000" selected>Standard (1,000 iters)</option>
+                  <option value="2500">High (2,500 iters)</option>
+                </select>
+              </label>
+              <label class="inline-field">
+                <span>Fight Length</span>
+                <input id="durationInput" type="number" min="30" max="900" step="30" value="180" />
+                <span class="unit">sec</span>
+              </label>
+            </div>
+
+            <div class="action-buttons">
+              <button id="runWeightsBtn" class="btn btn-secondary" type="button">Stat Weights</button>
+              <button id="runUpgradesBtn" class="btn btn-secondary" type="button">Best Upgrades</button>
+              <button id="runAllBtn" class="btn btn-primary" type="button">Run Full Analysis</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="loadingCard" class="card loading-card hidden">
+        <div class="spinner"></div>
+        <div>
+          <strong id="loadingTitle">Running WoWSims Forever simulation…</strong>
+          <p class="muted">Calculating paired deltas, stat weights, and raid hit caps.</p>
+        </div>
+      </section>
+
+      <section id="runError" class="alert alert-error hidden"></section>
+
+      <section id="resultsSection" class="results-wrap hidden">
+        <div class="results-title-bar">
+          <div class="step-heading">
+            <span class="step-num">3</span>
+            <h2>Simulation Results</h2>
+          </div>
+          <span id="resultsMetaBadge" class="chip chip-gold">—</span>
+        </div>
+
+        <div class="summary-grid">
+          <div class="metric-card metric-card-dps">
+            <span id="resDpsLabel" class="metric-label">Baseline DPS</span>
+            <strong id="resDps" class="metric-value metric-value-gold">—</strong>
+            <span id="resSpecMeta" class="metric-sub">—</span>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">Hit Cap (Raid Boss)</span>
+            <div class="hit-row">
+              <strong id="resHitText" class="metric-value-sm">—</strong>
+              <span id="resHitPill" class="pill">—</span>
+            </div>
+            <div class="meter-track"><div id="resHitBar" class="meter-fill"></div></div>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">EP Reference Stat</span>
+            <strong id="resRef" class="metric-value">—</strong>
+            <span id="resEng" class="metric-sub">—</span>
+          </div>
+        </div>
+
+        <div class="card spx-card">
+          <div class="spx-head">
+            <div>
+              <h3>Copy Back to Addon (<code>SF1:</code>)</h3>
+              <p class="muted">Open <code>/sim</code> → Import in WoW Forever and paste this string.</p>
+            </div>
+            <div class="spx-badges">
+              <span id="spxContextBadge" class="chip chip-gold">—</span>
+              <span id="spxLenBadge" class="chip">0 bytes</span>
+            </div>
+          </div>
+          <div class="spx-row">
+            <input id="spxOutput" type="text" readonly class="spx-input" />
+            <button id="copySpxBtn" class="btn btn-primary" type="button">Copy SF1 String</button>
+          </div>
+        </div>
+
+        <div class="card tabs-card">
+          <div class="tab-bar" role="tablist">
+            <button class="tab-btn active" data-tab="upgrades" type="button">Best Upgrades</button>
+            <button class="tab-btn" data-tab="weights" type="button">Stat Weights</button>
+            <button class="tab-btn" data-tab="gear" type="button">My Gear</button>
+          </div>
+
+          <div id="tab-upgrades" class="tab-panel active">
+            <div id="upgradesBody"></div>
+          </div>
+          <div id="tab-weights" class="tab-panel">
+            <div id="weightsBody"></div>
+          </div>
+          <div id="tab-gear" class="tab-panel">
+            <div id="gearBody"></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="inspectorCard" class="card inspector-card hidden">
+        <div class="card-head">
+          <h2>SF1 String Inspector</h2>
+          <button id="closeInspectorBtn" class="btn btn-ghost btn-sm" type="button">Close</button>
+        </div>
+        <div class="spx-row">
+          <input id="inspectorInput" type="text" class="spx-input" placeholder="Paste any SF1:... (or legacy SPX1:...) string to inspect its contents" />
+          <button id="inspectorDecodeBtn" class="btn btn-secondary" type="button">Decode</button>
+        </div>
+        <div id="inspectorError" class="alert alert-error hidden" style="margin-top:10px;"></div>
+        <pre id="inspectorOutput" class="code-out hidden"></pre>
+      </section>
+    </main>
+
+    <footer class="footer">
+      Engine: <strong>WoWSims Forever</strong> (MIT) · Formula cross-checks: <strong>Ask Mr. Robot Forever Mechanics</strong> (CC BY 4.0) ·
+      SimForever v0.4 (Beta)
+    </footer>
+  </div>
+
+  <script type="module" src="./app.js?v=0.4.1"></script>
+</body>
+</html>

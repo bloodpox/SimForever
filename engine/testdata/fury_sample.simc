@@ -1,0 +1,31 @@
+warrior="SampleFury"
+level=60
+race=orc
+spec=fury
+talents=30303213102-050530035122100231
+professions=engineering=300/blacksmithing=300
+
+head=,id=12640,enchant_id=2543
+neck=,id=15411,enchant_id=856
+shoulder=,id=22241
+back=,id=272414,enchant_id=7667
+chest=,id=252484,enchant_id=1891
+wrist=,id=12936,enchant_id=1885
+hands=,id=15063,enchant_id=2563
+waist=,id=272403
+legs=,id=15062,enchant_id=2543
+feet=,id=287033,enchant_id=1887
+finger1=,id=272408
+finger2=,id=19325
+trinket1=,id=22321
+trinket2=,id=13965
+main_hand=,id=22384,enchant_id=1900
+off_hand=,id=871,enchant_id=1900
+ranged=,id=19107
+
+### Gear from Bags
+# main_hand=,id=17068,enchant_id=1900
+# head=,id=278488,enchant_id=2543
+# finger1=,id=280212
+# finger2=,id=278311
+# trinket1=,id=19289
