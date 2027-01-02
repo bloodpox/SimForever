@@ -1224,8 +1224,11 @@ async function loadSample(format) {
 
 async function checkHealth() {
   const pill = el('engineStatus');
-  const forceWasm = new URLSearchParams(window.location.search).get('wasm') === '1';
-  const isGitHubPages = window.location.hostname.endsWith('.github.io');
+  const params = new URLSearchParams(window.location.search);
+  const forceWasm = params.get('wasm') === '1';
+  const forceHttp = params.get('http') === '1';
+  const host = window.location.hostname;
+  const isLocalHost = host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
   const applyHealth = (data, labelSuffix = '') => {
     state.specsByClass = data.specs || {};
     if (Array.isArray(data.encounters) && data.encounters.length > 0) {
@@ -1236,7 +1239,7 @@ async function checkHealth() {
     inspectProfileInput();
   };
 
-  if (!forceWasm && !isGitHubPages) {
+  if (!forceWasm && (isLocalHost || forceHttp)) {
     try {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 1200);
