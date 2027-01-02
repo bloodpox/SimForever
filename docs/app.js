@@ -127,13 +127,21 @@ const DEFAULT_ENCOUNTERS = [
   },
 ];
 
+const WASM_VERSION = '0.4.3';
+const WASM_URL = `./wasm/simforever.wasm.gz?v=${WASM_VERSION}`;
+const WASM_POOL_SIZE = Math.max(2, Math.min(navigator.hardwareConcurrency || 4, 6));
+
 const state = {
   specsByClass: {},
   encounters: DEFAULT_ENCOUNTERS,
-  backend: 'http', // 'http' (local Go server) | 'wasm' (client-side Web Worker on GitHub Pages)
-  worker: null,
+  backend: 'http', // 'http' (local Go server) | 'wasm' (client-side Web Worker pool on GitHub Pages)
+  compiledWasmPromise: null,
+  wasmPool: [],
   workerSeq: 0,
-  workerPending: new Map(),
+  runSeq: 0,
+  activeAbort: null,
+  elapsedTimer: null,
+  runStartedAt: 0,
   lastResult: null,
   lastInspect: null,
   showAllUpgrades: false,
@@ -144,34 +152,346 @@ const state = {
   inspectSeq: 0,
 };
 
-function ensureWasmWorker() {
-  if (state.worker) return state.worker;
-  const w = new Worker('./sim-worker.js?v=0.4.1');
+async function getCompiledWasm() {
+  if (state.compiledWasmPromise) return state.compiledWasmPromise;
+  state.compiledWasmPromise = (async () => {
+    const res = await fetch(WASM_URL);
+    if (!res.ok) {
+      throw new Error(`Failed to fetch WASM (${WASM_URL}): HTTP ${res.status}`);
+    }
+    let raw = await res.arrayBuffer();
+    const bytes = new Uint8Array(raw);
+    if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) {
+      if (typeof DecompressionStream === 'undefined') {
+        throw new Error('Your browser does not support DecompressionStream for gzipped WASM.');
+      }
+      const stream = new Response(raw).body.pipeThrough(new DecompressionStream('gzip'));
+      raw = await new Response(stream).arrayBuffer();
+    }
+    let module = null;
+    try {
+      if (typeof WebAssembly.compile === 'function') {
+        module = await WebAssembly.compile(raw);
+      }
+    } catch {
+      module = null;
+    }
+    return { module, buffer: raw };
+  })().catch((err) => {
+    state.compiledWasmPromise = null;
+    throw err;
+  });
+  return state.compiledWasmPromise;
+}
+
+function createWorkerHandle() {
+  const w = new Worker(`./sim-worker.js?v=${WASM_VERSION}`);
+  const pending = new Map();
+  const handle = {
+    worker: w,
+    pending,
+    dead: false,
+    initPromise: null,
+    preparedRunId: null,
+    preparePromise: null,
+    call(action, payload) {
+      if (handle.dead) {
+        return Promise.reject(new Error('WASM worker was terminated'));
+      }
+      return new Promise((resolve, reject) => {
+        const id = ++state.workerSeq;
+        pending.set(id, { resolve, reject });
+        try {
+          w.postMessage({ id, action, payload });
+        } catch (err) {
+          pending.delete(id);
+          reject(err);
+        }
+      });
+    },
+    async ensureInit() {
+      if (handle.initPromise) return handle.initPromise;
+      handle.initPromise = (async () => {
+        const compiled = await getCompiledWasm();
+        if (compiled.module) {
+          try {
+            await handle.call('init', { module: compiled.module });
+            return;
+          } catch {
+            // Fall back to cloning ArrayBuffer if structured clone of WebAssembly.Module fails.
+          }
+        }
+        await handle.call('init', { buffer: compiled.buffer.slice(0) });
+      })().catch((err) => {
+        handle.initPromise = null;
+        throw err;
+      });
+      return handle.initPromise;
+    },
+    async ensurePrepared(runId, preparePayload) {
+      await handle.ensureInit();
+      if (handle.preparedRunId === runId && handle.preparePromise) {
+        return handle.preparePromise;
+      }
+      handle.preparedRunId = runId;
+      handle.preparePromise = handle.call('prepare', preparePayload).then((res) => {
+        if (!res?.ok) throw new Error(res?.error || 'Failed to prepare WASM session');
+        return res;
+      }).catch((err) => {
+        if (handle.preparedRunId === runId) {
+          handle.preparedRunId = null;
+          handle.preparePromise = null;
+        }
+        throw err;
+      });
+      return handle.preparePromise;
+    },
+    terminate() {
+      handle.dead = true;
+      w.terminate();
+      for (const entry of pending.values()) {
+        entry.reject(new Error('Simulation cancelled'));
+      }
+      pending.clear();
+    },
+  };
   w.onmessage = (ev) => {
     const { id, ok, data, error } = ev.data || {};
-    const entry = state.workerPending.get(id);
+    const entry = pending.get(id);
     if (!entry) return;
-    state.workerPending.delete(id);
+    pending.delete(id);
     if (ok) entry.resolve(data);
     else entry.reject(new Error(error || 'WASM worker error'));
   };
   w.onerror = (ev) => {
     const msg = ev?.message || 'WASM worker failed to load';
-    for (const entry of state.workerPending.values()) {
+    handle.dead = true;
+    for (const entry of pending.values()) {
       entry.reject(new Error(msg));
     }
-    state.workerPending.clear();
+    pending.clear();
   };
-  state.worker = w;
-  return w;
+  return handle;
 }
 
-function workerCall(action, payload) {
-  return new Promise((resolve, reject) => {
-    const id = ++state.workerSeq;
-    state.workerPending.set(id, { resolve, reject });
-    ensureWasmWorker().postMessage({ id, action, payload });
+function ensureWasmWorker() {
+  state.wasmPool = state.wasmPool.filter((h) => !h.dead);
+  if (state.wasmPool.length === 0) {
+    state.wasmPool.push(createWorkerHandle());
+  }
+  return state.wasmPool[0];
+}
+
+function ensureWasmPool(size = WASM_POOL_SIZE) {
+  state.wasmPool = state.wasmPool.filter((h) => !h.dead);
+  while (state.wasmPool.length < size) {
+    state.wasmPool.push(createWorkerHandle());
+  }
+  return state.wasmPool.slice(0, size);
+}
+
+function resetWasmPool() {
+  for (const h of state.wasmPool) {
+    try { h.terminate(); } catch { /* ignore */ }
+  }
+  state.wasmPool = [];
+}
+
+async function workerCall(action, payload) {
+  const w = ensureWasmWorker();
+  await w.ensureInit();
+  return w.call(action, payload);
+}
+
+async function runPoolTasks(pool, items, taskFn, abortState) {
+  if (items.length === 0) return;
+  let nextIdx = 0;
+  let firstErr = null;
+  const runners = pool.map(async (w) => {
+    while (!abortState.aborted && !firstErr) {
+      const idx = nextIdx++;
+      if (idx >= items.length) break;
+      try {
+        await taskFn(w, items[idx], idx);
+      } catch (err) {
+        if (!abortState.aborted && !firstErr) {
+          firstErr = err;
+        }
+        break;
+      }
+    }
   });
+  await Promise.all(runners);
+  if (abortState.aborted) {
+    throw new Error('__CANCELLED__');
+  }
+  if (firstErr) {
+    throw firstErr;
+  }
+}
+
+async function runWasmAnalysis(req, onProgress, abortState) {
+  const runId = `run_${Date.now()}_${++state.runSeq}`;
+  const mode = (req.mode || 'all').toLowerCase();
+  const pool = ensureWasmPool(WASM_POOL_SIZE);
+  const w0 = pool[0];
+  const workerCount = pool.length;
+
+  const preparePayload = {
+    runId,
+    profileText: req.profileText,
+    spec: req.spec || '',
+    encounter: req.encounter || 'baseline',
+    mode,
+    sources: req.sources || [],
+    iterations: req.iterations || 1000,
+    duration: req.duration || 180,
+    seed: 12345,
+  };
+
+  onProgress(2, `Preparing simulation (${workerCount} workers)…`, 'Resolving character gear, talents, and raid buffs.');
+  const prep = await w0.ensurePrepared(runId, preparePayload);
+  if (abortState.aborted) throw new Error('__CANCELLED__');
+
+  // Kick off preparation on peer workers in the background while baseline runs.
+  for (let i = 1; i < pool.length; i++) {
+    pool[i].ensurePrepared(runId, preparePayload).catch(() => {});
+  }
+
+  // 1. Baseline chunks (2% -> 10%)
+  const chunks = Array.isArray(prep.chunks) && prep.chunks.length > 0
+    ? prep.chunks
+    : [{ startIter: 0, count: req.iterations || 1000 }];
+  const baseByStart = new Map();
+  let baseDone = 0;
+  onProgress(3, 'Running baseline simulation…', `0/${chunks.length} chunks across ${workerCount} workers`);
+  await runPoolTasks(pool, chunks, async (w, ch) => {
+    await w.ensurePrepared(runId, preparePayload);
+    const res = await w.call('run-baseline-chunk', {
+      runId,
+      startIter: ch.startIter,
+      count: ch.count,
+    });
+    if (!res?.ok) throw new Error(res?.error || 'Baseline chunk failed');
+    baseByStart.set(ch.startIter, res.values || []);
+    baseDone++;
+    const pct = 3 + (baseDone / chunks.length) * 7;
+    onProgress(pct, 'Running baseline simulation…', `${baseDone}/${chunks.length} chunks across ${workerCount} workers`);
+  }, abortState);
+
+  const baseValues = [];
+  for (const ch of chunks) {
+    const arr = baseByStart.get(ch.startIter) || [];
+    for (let i = 0; i < arr.length; i++) baseValues.push(arr[i]);
+  }
+  const screenChunk = chunks[0];
+  const screenBase = baseByStart.get(screenChunk.startIter) || [];
+
+  // 2. Stat Weights (10% -> 35%)
+  let weights = {};
+  if (mode === 'weights' || mode === 'all') {
+    const laneCount = prep.weightLaneCount || 0;
+    const laneOutputs = [];
+    if (laneCount > 0) {
+      const lanes = Array.from({ length: laneCount }, (_, i) => i);
+      let done = 0;
+      onProgress(10, 'Calculating stat weights…', `0/${laneCount} lanes across ${workerCount} workers`);
+      await runPoolTasks(pool, lanes, async (w, laneIdx) => {
+        await w.ensurePrepared(runId, preparePayload);
+        const res = await w.call('run-weight-lane', { runId, laneIdx });
+        if (!res?.ok) throw new Error(res?.error || `Weight lane ${laneIdx} failed`);
+        laneOutputs.push(res.output);
+        done++;
+        const pct = 10 + (done / laneCount) * 23;
+        onProgress(pct, 'Calculating stat weights…', `${done}/${laneCount} lanes across ${workerCount} workers`);
+      }, abortState);
+
+      onProgress(34, 'Computing EP weights…', 'Combining paired stat differences.');
+      const fw = await w0.call('finish-weights', { runId, outputs: laneOutputs });
+      if (!fw?.ok) throw new Error(fw?.error || 'Failed to compute stat weights');
+      weights = fw.weights || {};
+    }
+  }
+
+  // 3. Gear Upgrades (35% -> 98%)
+  const allStats = [];
+  if (mode === 'upgrades' || mode === 'all') {
+    onProgress(36, 'Selecting candidate upgrades…', 'Filtering gear sources and single-change swaps.');
+    const plan = await w0.call('plan-upgrades', { runId, weights });
+    if (!plan?.ok) throw new Error(plan?.error || 'Failed to plan upgrades');
+    const candCount = plan.candidateCount || 0;
+
+    if (candCount > 0) {
+      // Round 1 Screen (38% -> 75%)
+      const candIndices = Array.from({ length: candCount }, (_, i) => i);
+      const screenStats = [];
+      let done = 0;
+      onProgress(38, `Screening ${candCount} gear upgrades…`, `0/${candCount} candidates (${screenChunk.count} iters) across ${workerCount} workers`);
+      await runPoolTasks(pool, candIndices, async (w, candIdx) => {
+        await w.ensurePrepared(runId, preparePayload);
+        const res = await w.call('run-upgrade-candidate', {
+          runId,
+          weights,
+          candIdx,
+          startIter: 0,
+          count: screenChunk.count,
+          baseValues: screenBase,
+        });
+        if (!res?.ok) throw new Error(res?.error || `Upgrade candidate ${candIdx} failed`);
+        screenStats.push(res.stats);
+        allStats.push(res.stats);
+        done++;
+        const pct = 38 + (done / candCount) * 37;
+        onProgress(pct, `Screening ${candCount} gear upgrades…`, `${done}/${candCount} candidates (${screenChunk.count} iters) across ${workerCount} workers`);
+      }, abortState);
+
+      // Round 2 Refine (75% -> 98%)
+      if (chunks.length > 1) {
+        onProgress(76, 'Selecting top upgrades to refine…', 'Identifying leading and near-tie candidates.');
+        const sr = await w0.call('select-refine', { runId, screenStats, maxRefine: 28 });
+        if (!sr?.ok) throw new Error(sr?.error || 'Failed to select refinement candidates');
+        const refineIndices = Array.isArray(sr.indices) ? sr.indices : [];
+        const refineTasks = [];
+        for (const candIdx of refineIndices) {
+          for (let ci = 1; ci < chunks.length; ci++) {
+            refineTasks.push({ candIdx, ch: chunks[ci] });
+          }
+        }
+        if (refineTasks.length > 0) {
+          let rDone = 0;
+          onProgress(77, `Refining top ${refineIndices.length} upgrades…`, `0/${refineTasks.length} chunks across ${workerCount} workers`);
+          await runPoolTasks(pool, refineTasks, async (w, task) => {
+            await w.ensurePrepared(runId, preparePayload);
+            const chBase = baseByStart.get(task.ch.startIter) || [];
+            const res = await w.call('run-upgrade-candidate', {
+              runId,
+              weights,
+              candIdx: task.candIdx,
+              startIter: task.ch.startIter,
+              count: task.ch.count,
+              baseValues: chBase,
+            });
+            if (!res?.ok) throw new Error(res?.error || `Refine candidate ${task.candIdx} failed`);
+            allStats.push(res.stats);
+            rDone++;
+            const pct = 77 + (rDone / refineTasks.length) * 20;
+            onProgress(pct, `Refining top ${refineIndices.length} upgrades…`, `${rDone}/${refineTasks.length} chunks across ${workerCount} workers`);
+          }, abortState);
+        }
+      }
+    }
+  }
+
+  onProgress(98, 'Finalizing results & SF1 string…', 'Encoding upgrade table and hit caps.');
+  const finalRes = await w0.call('finish-analyze', {
+    runId,
+    baseValues,
+    weights,
+    allStats,
+  });
+  if (!finalRes?.ok) throw new Error(finalRes?.error || 'Failed to finalize simulation');
+  onProgress(100, 'Done', '');
+  return finalRes;
 }
 
 async function apiCall(action, payload = {}) {
@@ -791,15 +1111,46 @@ function renderResults(data) {
   refreshWowhead();
 }
 
-function setBusy(busy, label = '') {
+function setProgress(pct, label, detail = '') {
+  if (label) el('loadingTitle').textContent = label;
+  const detailEl = el('loadingDetail');
+  if (detailEl && detail) detailEl.textContent = detail;
+  const fill = el('loadingProgressFill');
+  if (fill && typeof pct === 'number') {
+    fill.style.width = `${Math.max(2, Math.min(100, pct)).toFixed(1)}%`;
+  }
+}
+
+function updateElapsedMeta() {
+  const meta = el('loadingMeta');
+  if (!meta || !state.runStartedAt) return;
+  const sec = (performance.now() - state.runStartedAt) / 1000;
+  meta.textContent = state.backend === 'wasm'
+    ? `${sec.toFixed(1)}s · ${WASM_POOL_SIZE} threads`
+    : `${sec.toFixed(1)}s`;
+}
+
+function setBusy(busy, label = '', detail = 'Calculating paired deltas, stat weights, and raid hit caps.') {
   for (const id of ['runWeightsBtn', 'runUpgradesBtn', 'runAllBtn']) {
     el(id).disabled = busy;
   }
+  const cancelBtn = el('cancelRunBtn');
   if (busy) {
-    el('loadingTitle').textContent = label;
+    state.runStartedAt = performance.now();
+    if (state.elapsedTimer) clearInterval(state.elapsedTimer);
+    state.elapsedTimer = setInterval(updateElapsedMeta, 250);
+    setProgress(state.backend === 'wasm' ? 2 : 35, label, detail);
+    updateElapsedMeta();
+    if (cancelBtn) cancelBtn.classList.toggle('hidden', state.backend !== 'wasm');
     el('loadingCard').classList.remove('hidden');
     el('runError').classList.add('hidden');
   } else {
+    if (state.elapsedTimer) {
+      clearInterval(state.elapsedTimer);
+      state.elapsedTimer = null;
+    }
+    state.runStartedAt = 0;
+    if (cancelBtn) cancelBtn.classList.add('hidden');
     el('loadingCard').classList.add('hidden');
   }
 }
@@ -828,19 +1179,32 @@ async function runAnalysis(mode) {
       ? `Simulating best upgrades (${encMeta.shortName})…`
       : `Running full analysis (${encMeta.shortName})…`;
 
+  const abortState = { aborted: false };
+  state.activeAbort = abortState;
   setBusy(true, label);
   try {
-    const { ok, status, data } = await apiCall('analyze', {
-      profileText: raw, spec, encounter, mode, sources, iterations, duration,
-    });
-    if (!ok || !data?.ok) {
-      throw new Error(data?.error || `HTTP ${status}`);
+    const req = { profileText: raw, spec, encounter, mode, sources, iterations, duration };
+    let data;
+    if (state.backend === 'wasm') {
+      data = await runWasmAnalysis(req, setProgress, abortState);
+    } else {
+      const resp = await apiCall('analyze', req);
+      if (!resp.ok || !resp.data?.ok) {
+        throw new Error(resp.data?.error || `HTTP ${resp.status}`);
+      }
+      data = resp.data;
     }
     renderResults(data);
   } catch (err) {
-    el('runError').textContent = err.message;
-    el('runError').classList.remove('hidden');
+    if (abortState.aborted || err?.message === '__CANCELLED__') {
+      el('runError').textContent = 'Simulation cancelled.';
+      el('runError').classList.remove('hidden');
+    } else {
+      el('runError').textContent = err.message;
+      el('runError').classList.remove('hidden');
+    }
   } finally {
+    if (state.activeAbort === abortState) state.activeAbort = null;
     setBusy(false);
   }
 }
@@ -861,6 +1225,7 @@ async function loadSample(format) {
 async function checkHealth() {
   const pill = el('engineStatus');
   const forceWasm = new URLSearchParams(window.location.search).get('wasm') === '1';
+  const isGitHubPages = window.location.hostname.endsWith('.github.io');
   const applyHealth = (data, labelSuffix = '') => {
     state.specsByClass = data.specs || {};
     if (Array.isArray(data.encounters) && data.encounters.length > 0) {
@@ -871,7 +1236,7 @@ async function checkHealth() {
     inspectProfileInput();
   };
 
-  if (!forceWasm) {
+  if (!forceWasm && !isGitHubPages) {
     try {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 1200);
@@ -895,7 +1260,7 @@ async function checkHealth() {
   try {
     const data = await workerCall('health', {});
     if (data?.ok) {
-      applyHealth(data, ' · wasm');
+      applyHealth(data, ` · wasm (${WASM_POOL_SIZE}t)`);
     } else {
       pill.textContent = 'WASM Engine Error';
     }
@@ -932,6 +1297,11 @@ function wireEvents() {
   el('runWeightsBtn').addEventListener('click', () => runAnalysis('weights'));
   el('runUpgradesBtn').addEventListener('click', () => runAnalysis('upgrades'));
   el('runAllBtn').addEventListener('click', () => runAnalysis('all'));
+  el('cancelRunBtn')?.addEventListener('click', () => {
+    if (!state.activeAbort) return;
+    state.activeAbort.aborted = true;
+    resetWasmPool();
+  });
 
   el('copySpxBtn').addEventListener('click', async () => {
     const val = el('spxOutput').value;

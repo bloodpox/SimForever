@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=0.4.2" />
+  <link rel="stylesheet" href="./styles.css?v=0.4.3" />
   <script>
     const whTooltips = { colorLinks: true, iconizeLinks: false, renameLinks: false };
   </script>
@@ -160,10 +160,17 @@
 
       <section id="loadingCard" class="card loading-card hidden">
         <div class="spinner"></div>
-        <div>
-          <strong id="loadingTitle">Running WoWSims Forever simulation…</strong>
-          <p class="muted">Calculating paired deltas, stat weights, and raid hit caps.</p>
+        <div class="loading-body">
+          <div class="loading-top-row">
+            <strong id="loadingTitle">Running WoWSims Forever simulation…</strong>
+            <span id="loadingMeta" class="loading-meta muted">0.0s</span>
+          </div>
+          <p id="loadingDetail" class="muted">Calculating paired deltas, stat weights, and raid hit caps.</p>
+          <div class="loading-progress-track">
+            <div id="loadingProgressFill" class="loading-progress-fill"></div>
+          </div>
         </div>
+        <button id="cancelRunBtn" class="btn btn-ghost btn-sm hidden" type="button">Cancel</button>
       </section>
 
       <section id="runError" class="alert alert-error hidden"></section>
@@ -254,6 +261,6 @@
     </footer>
   </div>
 
-  <script type="module" src="./app.js?v=0.4.1"></script>
+  <script type="module" src="./app.js?v=0.4.3"></script>
 </body>
 </html>

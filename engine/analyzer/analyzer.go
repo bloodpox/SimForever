@@ -342,99 +342,12 @@ func Analyze(inp *profile.InputProfile, cfg Config) (*Result, error) {
 	weights := map[string]float64{}
 	// 3. Stat weights
 	if cfg.Mode == "all" || cfg.Mode == "weights" {
-		var statsToWeigh []proto.Stat
-		var pseudoToWeigh []proto.PseudoStat
-		if meta.IsCaster {
-			statsToWeigh = []proto.Stat{
-				proto.Stat_StatIntellect,
-				proto.Stat_StatSpirit,
-				proto.Stat_StatSpellDamage,
-				proto.Stat_StatHitRating,
-				proto.Stat_StatCritRating,
-				proto.Stat_StatHasteRating,
-				proto.Stat_StatSpellPiercing,
-				proto.Stat_StatMP5,
-			}
-			switch meta.Key {
-			case "affliction", "shadow":
-				statsToWeigh = append(statsToWeigh, proto.Stat_StatShadowDamage)
-			case "demonology":
-				statsToWeigh = append(statsToWeigh, proto.Stat_StatShadowDamage, proto.Stat_StatFireDamage)
-			case "destruction":
-				statsToWeigh = append(statsToWeigh, proto.Stat_StatFireDamage, proto.Stat_StatShadowDamage)
-			case "fire":
-				statsToWeigh = append(statsToWeigh, proto.Stat_StatFireDamage)
-			case "frost":
-				statsToWeigh = append(statsToWeigh, proto.Stat_StatFrostDamage)
-			case "arcane":
-				statsToWeigh = append(statsToWeigh, proto.Stat_StatArcaneDamage)
-			case "elemental":
-				statsToWeigh = append(statsToWeigh, proto.Stat_StatNatureDamage, proto.Stat_StatFireDamage)
-			case "balance":
-				statsToWeigh = append(statsToWeigh, proto.Stat_StatNatureDamage, proto.Stat_StatArcaneDamage)
-			}
-		} else {
-			statsToWeigh = []proto.Stat{
-				proto.Stat_StatStrength,
-				proto.Stat_StatAgility,
-				proto.Stat_StatAttackPower,
-				proto.Stat_StatHitRating,
-				proto.Stat_StatCritRating,
-				proto.Stat_StatHasteRating,
-				proto.Stat_StatArmorPenetration,
-				proto.Stat_StatExpertiseRating,
-			}
-			if meta.Class == proto.Class_ClassHunter {
-				statsToWeigh = append(statsToWeigh, proto.Stat_StatRangedAttackPower)
-				pseudoToWeigh = []proto.PseudoStat{proto.PseudoStat_PseudoStatRangedDps}
-			} else if meta.Key == "feralcat" || meta.Key == "feralbear" {
-				statsToWeigh = append(statsToWeigh, proto.Stat_StatFeralAttackPower)
-			} else {
-				pseudoToWeigh = []proto.PseudoStat{
-					proto.PseudoStat_PseudoStatMainHandDps,
-					proto.PseudoStat_PseudoStatOffHandDps,
-				}
-			}
-		}
-
-		swReq := &proto.StatWeightsRequest{
-			Player:             player,
-			RaidBuffs:          raidBuffs,
-			PartyBuffs:         partyBuffs,
-			Debuffs:            debuffs,
-			Encounter:          encounter,
-			SimOptions:         simOpts,
-			StatsToWeigh:       statsToWeigh,
-			PseudoStatsToWeigh: pseudoToWeigh,
-			EpReferenceStat:    meta.RefStat,
-			HpsReferenceStat:   meta.RefStat,
-			Raid:               raid,
-		}
+		swReq := buildStatWeightRequest(player, meta, raidBuffs, partyBuffs, debuffs, encounter, raid, simOpts)
 		swRes := core.StatWeights(swReq)
 		if swRes.GetError().GetMessage() != "" {
 			return nil, fmt.Errorf("StatWeights error: %s", swRes.Error.Message)
 		}
-		ep := swRes.GetDps().GetEpValues()
-		if ep != nil {
-			for _, m := range statToKey {
-				idx := int(m.stat)
-				if idx < len(ep.Stats) {
-					val := spx1.RoundTo(ep.Stats[idx], 3)
-					if math.Abs(val) >= 0.001 || m.key == meta.RefStatKey {
-						weights[m.key] = val
-					}
-				}
-			}
-			for _, m := range pseudoToKey {
-				idx := int(m.pstat)
-				if idx < len(ep.PseudoStats) {
-					val := spx1.RoundTo(ep.PseudoStats[idx], 3)
-					if math.Abs(val) >= 0.001 {
-						weights[m.key] = val
-					}
-				}
-			}
-		}
+		weights = extractWeightsMap(swRes, meta)
 	}
 
 	// 4. Ranked single-change upgrades from enabled WoW Forever Phase 1 gear sources
@@ -573,4 +486,111 @@ func Analyze(inp *profile.InputProfile, cfg Config) (*Result, error) {
 		RaidSources:    activeRaids,
 		CandidateCount: candidateCount,
 	}, nil
+}
+
+func buildStatWeightRequest(
+	player *proto.Player,
+	meta profile.SpecPresetMeta,
+	raidBuffs *proto.RaidBuffs,
+	partyBuffs *proto.PartyBuffs,
+	debuffs *proto.Debuffs,
+	encounter *proto.Encounter,
+	raid *proto.Raid,
+	simOpts *proto.SimOptions,
+) *proto.StatWeightsRequest {
+	var statsToWeigh []proto.Stat
+	var pseudoToWeigh []proto.PseudoStat
+	if meta.IsCaster {
+		statsToWeigh = []proto.Stat{
+			proto.Stat_StatIntellect,
+			proto.Stat_StatSpirit,
+			proto.Stat_StatSpellDamage,
+			proto.Stat_StatHitRating,
+			proto.Stat_StatCritRating,
+			proto.Stat_StatHasteRating,
+			proto.Stat_StatSpellPiercing,
+			proto.Stat_StatMP5,
+		}
+		switch meta.Key {
+		case "affliction", "shadow":
+			statsToWeigh = append(statsToWeigh, proto.Stat_StatShadowDamage)
+		case "demonology":
+			statsToWeigh = append(statsToWeigh, proto.Stat_StatShadowDamage, proto.Stat_StatFireDamage)
+		case "destruction":
+			statsToWeigh = append(statsToWeigh, proto.Stat_StatFireDamage, proto.Stat_StatShadowDamage)
+		case "fire":
+			statsToWeigh = append(statsToWeigh, proto.Stat_StatFireDamage)
+		case "frost":
+			statsToWeigh = append(statsToWeigh, proto.Stat_StatFrostDamage)
+		case "arcane":
+			statsToWeigh = append(statsToWeigh, proto.Stat_StatArcaneDamage)
+		case "elemental":
+			statsToWeigh = append(statsToWeigh, proto.Stat_StatNatureDamage, proto.Stat_StatFireDamage)
+		case "balance":
+			statsToWeigh = append(statsToWeigh, proto.Stat_StatNatureDamage, proto.Stat_StatArcaneDamage)
+		}
+	} else {
+		statsToWeigh = []proto.Stat{
+			proto.Stat_StatStrength,
+			proto.Stat_StatAgility,
+			proto.Stat_StatAttackPower,
+			proto.Stat_StatHitRating,
+			proto.Stat_StatCritRating,
+			proto.Stat_StatHasteRating,
+			proto.Stat_StatArmorPenetration,
+			proto.Stat_StatExpertiseRating,
+		}
+		if meta.Class == proto.Class_ClassHunter {
+			statsToWeigh = append(statsToWeigh, proto.Stat_StatRangedAttackPower)
+			pseudoToWeigh = []proto.PseudoStat{proto.PseudoStat_PseudoStatRangedDps}
+		} else if meta.Key == "feralcat" || meta.Key == "feralbear" {
+			statsToWeigh = append(statsToWeigh, proto.Stat_StatFeralAttackPower)
+		} else {
+			pseudoToWeigh = []proto.PseudoStat{
+				proto.PseudoStat_PseudoStatMainHandDps,
+				proto.PseudoStat_PseudoStatOffHandDps,
+			}
+		}
+	}
+
+	return &proto.StatWeightsRequest{
+		Player:             player,
+		RaidBuffs:          raidBuffs,
+		PartyBuffs:         partyBuffs,
+		Debuffs:            debuffs,
+		Encounter:          encounter,
+		SimOptions:         simOpts,
+		StatsToWeigh:       statsToWeigh,
+		PseudoStatsToWeigh: pseudoToWeigh,
+		EpReferenceStat:    meta.RefStat,
+		HpsReferenceStat:   meta.RefStat,
+		Raid:               raid,
+	}
+}
+
+func extractWeightsMap(swRes *proto.StatWeightsResult, meta profile.SpecPresetMeta) map[string]float64 {
+	weights := map[string]float64{}
+	ep := swRes.GetDps().GetEpValues()
+	if ep == nil {
+		return weights
+	}
+	for _, m := range statToKey {
+		idx := int(m.stat)
+		if idx < len(ep.Stats) {
+			val := spx1.RoundTo(ep.Stats[idx], 3)
+			if math.Abs(val) >= 0.001 || m.key == meta.RefStatKey {
+				weights[m.key] = val
+			}
+		}
+	}
+	for _, m := range pseudoToKey {
+		idx := int(m.pstat)
+		if idx < len(ep.PseudoStats) {
+			val := spx1.RoundTo(ep.PseudoStats[idx], 3)
+			if math.Abs(val) >= 0.001 {
+				weights[m.key] = val
+			}
+		}
+	}
+	return weights
 }
