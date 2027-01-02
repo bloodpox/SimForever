@@ -92,7 +92,7 @@ func TestWasmPipelineMatchesAnalyze(t *testing.T) {
 
 	allStats := append([]CandidateStats{}, screenStats...)
 	if len(chunks) > 1 {
-		refineIdxs := SelectRefineCandidates(sess, screenStats, 28)
+		refineIdxs := SelectRefineCandidates(sess, screenStats, 18)
 		for _, idx := range refineIdxs {
 			for _, ch := range chunks[1:] {
 				end := int(ch.StartIter + ch.Count)

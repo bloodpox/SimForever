@@ -127,9 +127,9 @@ const DEFAULT_ENCOUNTERS = [
   },
 ];
 
-const WASM_VERSION = '0.4.3';
+const WASM_VERSION = '0.4.5';
 const WASM_URL = `./wasm/simforever.wasm.gz?v=${WASM_VERSION}`;
-const WASM_POOL_SIZE = Math.max(2, Math.min(navigator.hardwareConcurrency || 4, 6));
+const WASM_POOL_SIZE = Math.max(2, Math.min(Math.max(2, (navigator.hardwareConcurrency || 4) - 1), 8));
 
 const state = {
   specsByClass: {},
@@ -448,7 +448,7 @@ async function runWasmAnalysis(req, onProgress, abortState) {
       // Round 2 Refine (75% -> 98%)
       if (chunks.length > 1) {
         onProgress(76, 'Selecting top upgrades to refine…', 'Identifying leading and near-tie candidates.');
-        const sr = await w0.call('select-refine', { runId, screenStats, maxRefine: 28 });
+        const sr = await w0.call('select-refine', { runId, screenStats, maxRefine: 18 });
         if (!sr?.ok) throw new Error(sr?.error || 'Failed to select refinement candidates');
         const refineIndices = Array.isArray(sr.indices) ? sr.indices : [];
         const refineTasks = [];

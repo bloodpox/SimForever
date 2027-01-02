@@ -1,9 +1,9 @@
 /* Classic Web Worker running SimForever's Go/WebAssembly engine 100% client-side. */
 'use strict';
 
-importScripts('./wasm/wasm_exec.js?v=0.4.3');
+importScripts('./wasm/wasm_exec.js?v=0.4.5');
 
-const WASM_URL = './wasm/simforever.wasm.gz?v=0.4.3';
+const WASM_URL = './wasm/simforever.wasm.gz?v=0.4.5';
 
 let readyPromise = null;
 let wasmExited = false;

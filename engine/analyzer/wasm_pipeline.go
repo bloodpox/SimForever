@@ -205,18 +205,27 @@ func PrepareSession(inp *profile.InputProfile, cfg Config) (*PreparedSession, er
 	return sess, nil
 }
 
-// BaselineChunkPlan splits total iterations into chunk 0 (<=200 for Round 1 pairing) and <=250 chunks thereafter.
+// BaselineChunkPlan splits total iterations into chunk 0 (<=120 for Round 1 pairing) and balanced <=220 chunks thereafter.
 func BaselineChunkPlan(iterations int32) []IterChunk {
 	if iterations <= 0 {
 		iterations = 1000
 	}
-	first := min(iterations, int32(200))
+	first := min(iterations, int32(120))
 	chunks := []IterChunk{{StartIter: 0, Count: first}}
-	start := first
-	for start < iterations {
-		cnt := min(iterations-start, int32(250))
-		chunks = append(chunks, IterChunk{StartIter: start, Count: cnt})
-		start += cnt
+	remaining := iterations - first
+	if remaining > 0 {
+		n := (remaining + 219) / 220
+		base := remaining / n
+		extra := remaining % n
+		start := first
+		for i := int32(0); i < n; i++ {
+			cnt := base
+			if i < extra {
+				cnt++
+			}
+			chunks = append(chunks, IterChunk{StartIter: start, Count: cnt})
+			start += cnt
+		}
 	}
 	return chunks
 }
@@ -520,7 +529,7 @@ func SelectRefineCandidates(sess *PreparedSession, screenStats []CandidateStats,
 		return nil
 	}
 	if maxRefine <= 0 {
-		maxRefine = 28
+		maxRefine = 18
 	}
 	merged := mergeCandidateStats(screenStats)
 
